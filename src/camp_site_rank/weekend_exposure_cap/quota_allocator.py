@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 from camp_site_rank.pitch_vacancy_guard.contracts import InventoryEditionSnapshot
+from camp_site_rank.terrain_diversity_opt import measure_window_diversity
 from camp_site_rank.terrain_diversity_opt.contracts import (
     DiversityRerankReport,
     RankedCampsiteCandidate,
@@ -146,11 +147,20 @@ def allocate_largest_remainder(
 class ExposureQuotaAllocator:
     """Applies weekend campsite impression capping and quota-conserved terrain page assembly."""
 
-    def __init__(self, config: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        config: dict[str, Any] | None = None,
+        terrain_config: dict[str, Any] | None = None,
+    ) -> None:
         cfg = config or {}
+        terr_cfg = terrain_config or {}
         self._default_slots = max(1, int(cfg.get("default_page_slots", 10)))
         self._impression_cap = max(1, int(cfg.get("weekend_site_impression_cap", 1200)))
         self._soft_ratio = max(0.1, min(0.99, float(cfg.get("soft_throttle_ratio", 0.75))))
+        # Post-cap final assembly must re-satisfy the same sliding-window contract as M4 fine ranking
+        self._window_size = max(2, int(terr_cfg.get("window_size", 4)))
+        self._min_distinct = max(1, int(terr_cfg.get("min_distinct_per_window", 3)))
+        self._max_consecutive = max(1, int(terr_cfg.get("max_consecutive_same_terrain", 1)))
         raw_shares = cfg.get("terrain_target_shares")
         if isinstance(raw_shares, dict) and raw_shares:
             self._shares = {str(k).strip().lower(): max(0.0, float(v)) for k, v in raw_shares.items()}
@@ -170,21 +180,158 @@ class ExposureQuotaAllocator:
         factor = max(0.72, 1.0 - 0.28 * excess_ratio)
         return False, round(factor, 6)
 
-    def _interleave_preserving_diversity(
+    def _terminal_window_valid(self, full_sequence: tuple[str, ...]) -> bool:
+        """Check the final sliding window against the configured floor (no future slots remain)."""
+        if len(full_sequence) < self._window_size:
+            return True
+        window = list(full_sequence[-self._window_size :])
+        page_distinct = len(set(full_sequence))
+        required = min(self._min_distinct, page_distinct, self._window_size)
+        return len(set(window)) >= required
+
+    def _sequence_still_feasible(
+        self,
+        ordered_terrains: list[str],
+        remaining_terrains: tuple[str, ...],
+        budget: list[int] | None = None,
+    ) -> bool:
+        """Backtracking look-ahead: prove some completion of ``remaining_terrains`` keeps all windows valid.
+
+        Greedy myopia can paint the assembler into a corner where the final four slots are forced
+        into an alternating two-terrain pattern. The one-step feasibility test only fires when a
+        window closes, so it cannot see a bad terminal window coming; this memoized search instead
+        verifies each newly closing window incrementally (constant work per node) and validates the
+        terminal window's configured floor at the leaf, guaranteeing the chosen next terrain leaves
+        at least one completion satisfying the full 4-slot/3-terrain contract.
+
+        Memoization keys on terrain counts plus the trailing window prefix, so interchangeable
+        candidates of the same terrain collapse into one state. A shared node budget caps total
+        backtracking work for an entire page assembly; once exhausted the caller switches to the
+        deterministic max-remainder interleaving fallback.
+        """
+        remaining_counts: dict[str, int] = {}
+        for terr in remaining_terrains:
+            remaining_counts[terr] = remaining_counts.get(terr, 0) + 1
+        local_budget = budget if budget is not None else [4000]
+        memo: set[tuple[object, ...]] = set()
+
+        def search(prefix: tuple[str, ...], counts: tuple[tuple[str, int], ...]) -> bool:
+            if local_budget[0] <= 0:
+                return False
+            local_budget[0] -= 1
+            if len(prefix) >= 2:
+                # Consecutive cap applies from the second slot onward, even before a window closes
+                tail_run = 1
+                for k in range(len(prefix) - 2, -1, -1):
+                    if prefix[k] == prefix[-1]:
+                        tail_run += 1
+                    else:
+                        break
+                if tail_run > self._max_consecutive:
+                    return False
+            if len(prefix) >= self._window_size:
+                closing = prefix[-self._window_size :]
+                prefix_terr = closing[:-1]
+                future_terr = {terr for terr, cnt in counts if cnt > 0}
+                reachable = set(prefix_terr) | future_terr
+                required = min(self._min_distinct, len(reachable), self._window_size)
+                if len(set(closing)) < required:
+                    return False
+            if not any(cnt > 0 for _, cnt in counts):
+                return self._terminal_window_valid(prefix)
+            tail = prefix[-(self._window_size - 1) :]
+            key = (tail, counts)
+            if key in memo:
+                return False
+            for idx, (terr, cnt) in enumerate(counts):
+                if cnt <= 0:
+                    continue
+                next_counts_list = list(counts)
+                next_counts_list[idx] = (terr, cnt - 1)
+                if search(prefix + (terr,), tuple(next_counts_list)):
+                    return True
+            memo.add(key)
+            return False
+
+        initial_counts = tuple(sorted(remaining_counts.items()))
+        return search(tuple(ordered_terrains), initial_counts)
+
+    def _interleave_max_remainder(
+        self,
+        remaining: list[tuple[RankedCampsiteCandidate, float, float]],
+        last_terrain: str | None,
+    ) -> tuple[RankedCampsiteCandidate, float, float] | None:
+        """Deterministic fallback: highest remaining-count terrain (then score), never adjacent-equal.
+
+        Consuming the most abundant terrain first is the classic rearrangement that avoids forcing
+        adjacent duplicates when a terrain holds more than half the residual slots.
+        """
+        terrain_counts: dict[str, int] = {}
+        for entry in remaining:
+            terrain_counts[entry[0].terrain] = terrain_counts.get(entry[0].terrain, 0) + 1
+        candidates = [entry for entry in remaining if entry[0].terrain != last_terrain]
+        if not candidates:
+            # Only the last terrain remains: an adjacent duplicate is unavoidable, return it
+            return remaining[0] if remaining else None
+        candidates.sort(
+            key=lambda entry: (
+                -terrain_counts[entry[0].terrain],
+                -entry[2],
+                entry[0].rank,
+                entry[0].site_id,
+            )
+        )
+        return candidates[0]
+
+    def _assemble_window_aware(
         self,
         picked_items: list[tuple[RankedCampsiteCandidate, float, float]],
     ) -> list[tuple[RankedCampsiteCandidate, float, float]]:
-        """Order quota-selected campsites to avoid adjacent identical terrains whenever feasible."""
+        """Re-assemble quota-picked campsites so the final page re-satisfies the 4-slot/3-terrain window.
+
+        Capping removes viral top entries and invalidates the pre-cap M4 ordering, so the final
+        sequence is rebuilt from the post-cap eligible pool. Per-terrain Hamilton quotas are already
+        fixed by ``picked_items``; this routine only reorders, never adds or removes entries. Each
+        next slot is the highest post-cap score candidate (then pre-cap rank, then site id) whose
+        choice leaves a look-ahead-provable valid completion. If the shared backtracking budget is
+        exhausted, assembly deterministically switches to max-remainder terrain interleaving, which
+        still guarantees no adjacent duplicate terrains.
+        """
         remaining = sorted(
             picked_items,
             key=lambda entry: (-entry[2], entry[0].rank, entry[0].site_id),
         )
+        budget = [20000]
         ordered: list[tuple[RankedCampsiteCandidate, float, float]] = []
+        ordered_terrains: list[str] = []
+        fallback_mode = False
         while remaining:
-            last_terrain = ordered[-1][0].terrain if ordered else None
-            non_adj = [entry for entry in remaining if entry[0].terrain != last_terrain]
-            chosen = non_adj[0] if non_adj else remaining[0]
+            chosen: tuple[RankedCampsiteCandidate, float, float] | None = None
+            if not fallback_mode:
+                viable: list[tuple[RankedCampsiteCandidate, float, float]] = []
+                for entry in remaining:
+                    terr = entry[0].terrain
+                    rest_terrains = tuple(
+                        e[0].terrain for e in remaining if e[0].site_id != entry[0].site_id
+                    )
+                    if self._sequence_still_feasible(
+                        ordered_terrains + [terr], rest_terrains, budget
+                    ):
+                        viable.append(entry)
+                if viable:
+                    chosen = viable[0]
+                else:
+                    # Either the shared budget is exhausted or the residual multiset admits no fully
+                    # valid completion: switch to deterministic max-remainder interleaving to spread
+                    # terrains as evenly as the hard quota counts allow.
+                    fallback_mode = True
+            if chosen is None:
+                chosen = self._interleave_max_remainder(
+                    remaining, ordered_terrains[-1] if ordered_terrains else None
+                )
+            assert chosen is not None
             ordered.append(chosen)
+            ordered_terrains.append(chosen[0].terrain)
             remaining = [entry for entry in remaining if entry[0].site_id != chosen[0].site_id]
         return ordered
 
@@ -241,7 +388,9 @@ class ExposureQuotaAllocator:
                 continue
             picked.extend(eligible_by_terrain.get(terr, [])[:slot_quota])
 
-        interleaved = self._interleave_preserving_diversity(picked)
+        # The pre-cap fine-rank ordering is invalid once viral entries are throttled away: rebuild
+        # the final sequence over the post-cap pool so every 4-slot window covers >= 3 terrains.
+        interleaved = self._assemble_window_aware(picked)
         final_slots = tuple(
             FinalCampsiteSlot(
                 final_rank=pos,
@@ -266,6 +415,41 @@ class ExposureQuotaAllocator:
             and len(final_slots) == effective_target
         )
 
+        ordered_terrains = [slot.terrain for slot in final_slots]
+        obs_max_consec, obs_min_distinct = measure_window_diversity(
+            ordered_terrains, self._window_size
+        )
+        total_distinct = len(set(ordered_terrains))
+        # Evaluate each completed window: non-terminal floors come from M4's remaining-pool-union-
+        # prefix reachability, while the terminal window must meet the configured distinct floor
+        # outright because no later slots can repair its composition.
+        eff_window = min(self._window_size, len(ordered_terrains))
+        page_distinct = len(set(ordered_terrains))
+        window_floor_ok = True
+        if ordered_terrains:
+            for start in range(0, len(ordered_terrains) - eff_window + 1):
+                window = ordered_terrains[start : start + eff_window]
+                is_terminal = start + eff_window == len(ordered_terrains)
+                if is_terminal:
+                    required = min(self._min_distinct, page_distinct, eff_window)
+                else:
+                    prefix = ordered_terrains[start : start + eff_window - 1]
+                    future_slots = ordered_terrains[start + eff_window :]
+                    reachable = set(prefix) | set(future_slots)
+                    required = min(self._min_distinct, len(reachable), eff_window)
+                if len(set(window)) < required:
+                    window_floor_ok = False
+                    break
+        window_satisfied = (
+            not ordered_terrains
+            or ((obs_max_consec <= self._max_consecutive or total_distinct <= 1) and window_floor_ok)
+        )
+        # Pre-cap M4 conclusions are invalidated when M6's own gating removes entries (hard cap or
+        # a fresh WAL block), so the window-aware rebuild above is the authoritative final order.
+        post_cap_rerank_applied = bool(capped_ids) or any(
+            sid not in set(diversity_report.blocked_excluded_ids) for sid in blocked_ids
+        )
+
         return FinalExposurePlan(
             request_id=diversity_report.request_id,
             state_edition=edition_snapshot.state_edition,
@@ -278,4 +462,11 @@ class ExposureQuotaAllocator:
             soft_throttled_ids=tuple(sorted(throttled_ids)),
             blocked_excluded_ids=tuple(sorted(blocked_ids)),
             abstained_excluded_ids=tuple(sorted(abstained_ids)),
+            window_size=self._window_size,
+            min_distinct_per_window=self._min_distinct,
+            max_consecutive_same_terrain=self._max_consecutive,
+            observed_max_consecutive=obs_max_consec,
+            observed_min_window_distinct=obs_min_distinct,
+            window_diversity_satisfied=window_satisfied,
+            post_cap_rerank_applied=post_cap_rerank_applied,
         )

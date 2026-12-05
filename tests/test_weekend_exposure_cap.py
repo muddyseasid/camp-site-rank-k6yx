@@ -164,6 +164,106 @@ class TestWeekendExposureCap(unittest.TestCase):
         plan = self.exposure.allocate_weekend_slots(div, snap, target_slots=0)
         self.assertEqual(len(plan.final_slots), 0)
         self.assertTrue(plan.quota_sum_conserved)
+        self.assertTrue(plan.window_diversity_satisfied)
+
+    def test_post_cap_final_ordering_re_satisfies_four_slot_three_terrain_window(self) -> None:
+        """After the viral lakeside entry is capped, every final 4-slot window covers >= 3 terrains."""
+        # Two viral lakeside campsites are removed by the hard impression cap, leaving a
+        # valley/woodland-heavy pool where the old adjacent-only interleaver produced
+        # valley,woodland,valley,woodland windows with only 2 distinct terrains.
+        cands = [
+            self._candidate("viral-lk-1", "lakeside", impressions=1450),
+            self._candidate("viral-lk-2", "lakeside", impressions=1320),
+            self._candidate("fresh-vl-1", "valley", impressions=220),
+            self._candidate("fresh-vl-2", "valley", impressions=260),
+            self._candidate("fresh-vl-3", "valley", impressions=180),
+            self._candidate("fresh-wd-1", "woodland", impressions=190),
+            self._candidate("fresh-wd-2", "woodland", impressions=240),
+            self._candidate("fresh-cs-1", "coastal", impressions=300),
+            self._candidate("fresh-gr-1", "grassland", impressions=210),
+            self._candidate("fresh-lk-1", "lakeside", impressions=350),
+        ]
+        pack = self.packer.pack_batch("req-window", cands)
+        snap = self.guard.sync_candidates(pack.vectors)
+        cal = self.calibrator.score_and_calibrate(pack)
+        dec = self.decay.compute_decay_adjustments(pack, snap)
+        div = self.diversity.optimize_terrain_ranking(pack, cal, dec, snap)
+        plan = self.exposure.allocate_weekend_slots(div, snap, target_slots=8)
+
+        self.assertEqual(
+            sorted(plan.exposure_capped_ids), ["viral-lk-1", "viral-lk-2"]
+        )
+        self.assertTrue(plan.post_cap_rerank_applied)
+        terrains = [slot.terrain for slot in plan.final_slots]
+        self.assertEqual(len(terrains), 8)
+        # No adjacent duplicate terrains (max_consecutive_same_terrain = 1)
+        self.assertTrue(
+            all(terrains[i] != terrains[i - 1] for i in range(1, len(terrains)))
+        )
+        # Every sliding window of 4 covers at least 3 distinct terrains
+        for start in range(0, len(terrains) - 3):
+            self.assertGreaterEqual(
+                len(set(terrains[start : start + 4])),
+                3,
+                f"window at {start} violates four-slot/three-terrain: {terrains[start:start+4]}",
+            )
+        self.assertTrue(plan.window_diversity_satisfied)
+        self.assertEqual(plan.observed_min_window_distinct, 3)
+        self.assertLessEqual(plan.observed_max_consecutive, 1)
+
+        # Per-terrain published counts still reconcile exactly with Hamilton quotas
+        actual: dict[str, int] = {}
+        for terr in terrains:
+            actual[terr] = actual.get(terr, 0) + 1
+        for quota in plan.terrain_quotas:
+            self.assertEqual(actual.get(quota.terrain, 0), quota.allocated_slots)
+        self.assertTrue(plan.quota_sum_conserved)
+
+    def test_post_cap_rerank_preserves_score_ordering_within_feasible_choices(self) -> None:
+        """Window-aware assembly keeps the highest post-cap score candidate when feasible."""
+        cands = [
+            self._candidate("cap-lk", "lakeside", impressions=1500),
+            self._candidate("a-vl", "valley", impressions=120),
+            self._candidate("b-wd", "woodland", impressions=140),
+            self._candidate("c-gr", "grassland", impressions=160),
+            self._candidate("d-cs", "coastal", impressions=180),
+        ]
+        pack = self.packer.pack_batch("req-score-order", cands)
+        snap = self.guard.sync_candidates(pack.vectors)
+        cal = self.calibrator.score_and_calibrate(pack)
+        dec = self.decay.compute_decay_adjustments(pack, snap)
+        div = self.diversity.optimize_terrain_ranking(pack, cal, dec, snap)
+        plan = self.exposure.allocate_weekend_slots(div, snap, target_slots=4)
+
+        self.assertIn("cap-lk", plan.exposure_capped_ids)
+        self.assertEqual(len(plan.final_slots), 4)
+        # Four distinct terrains means every feasible ordering trivially satisfies the window;
+        # the top-scoring eligible site must still occupy rank 1.
+        top_eligible = max(
+            (s for s in plan.final_slots),
+            key=lambda s: (s.final_exposure_score, -s.final_rank),
+        )
+        self.assertEqual(plan.final_slots[0].site_id, top_eligible.site_id)
+        self.assertEqual(
+            [slot.final_rank for slot in plan.final_slots], [1, 2, 3, 4]
+        )
+
+    def test_single_terrain_pool_reports_feasibility_bounded_satisfaction(self) -> None:
+        """A one-terrain page cannot diversify; satisfaction is evaluated against feasibility floor."""
+        cands = [
+            self._candidate("mono-vl-1", "valley", impressions=100),
+            self._candidate("mono-vl-2", "valley", impressions=110),
+            self._candidate("mono-vl-3", "valley", impressions=120),
+        ]
+        pack = self.packer.pack_batch("req-mono", cands)
+        snap = self.guard.sync_candidates(pack.vectors)
+        cal = self.calibrator.score_and_calibrate(pack)
+        dec = self.decay.compute_decay_adjustments(pack, snap)
+        div = self.diversity.optimize_terrain_ranking(pack, cal, dec, snap)
+        plan = self.exposure.allocate_weekend_slots(div, snap, target_slots=3)
+        self.assertEqual(len(plan.final_slots), 3)
+        # Only one terrain exists in the pool: feasibility floor collapses to 1, no false failure
+        self.assertTrue(plan.window_diversity_satisfied)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ from camp_site_rank.terrain_diversity_opt.contracts import (
     DiversityRerankReport,
     RankedCampsiteCandidate,
 )
+from camp_site_rank.terrain_diversity_opt.diversity_solver import measure_window_diversity
 from camp_site_rank.terrain_diversity_opt.service import TerrainDiversityOptService
 
 __all__ = [
@@ -14,4 +15,5 @@ __all__ = [
     "DiversityRerankReport",
     "RankedCampsiteCandidate",
     "TerrainDiversityOptService",
+    "measure_window_diversity",
 ]

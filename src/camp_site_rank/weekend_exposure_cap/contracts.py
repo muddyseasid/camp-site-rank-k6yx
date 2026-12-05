@@ -58,6 +58,13 @@ class FinalExposurePlan:
     soft_throttled_ids: tuple[str, ...]
     blocked_excluded_ids: tuple[str, ...]
     abstained_excluded_ids: tuple[str, ...]
+    window_size: int = 4
+    min_distinct_per_window: int = 3
+    max_consecutive_same_terrain: int = 1
+    observed_max_consecutive: int = 0
+    observed_min_window_distinct: int = 0
+    window_diversity_satisfied: bool = True
+    post_cap_rerank_applied: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -71,6 +78,13 @@ class FinalExposurePlan:
             "soft_throttled_ids": list(self.soft_throttled_ids),
             "blocked_excluded_ids": list(self.blocked_excluded_ids),
             "abstained_excluded_ids": list(self.abstained_excluded_ids),
+            "window_size": self.window_size,
+            "min_distinct_per_window": self.min_distinct_per_window,
+            "max_consecutive_same_terrain": self.max_consecutive_same_terrain,
+            "observed_max_consecutive": self.observed_max_consecutive,
+            "observed_min_window_distinct": self.observed_min_window_distinct,
+            "window_diversity_satisfied": self.window_diversity_satisfied,
+            "post_cap_rerank_applied": self.post_cap_rerank_applied,
             "terrain_quotas": [q.to_dict() for q in self.terrain_quotas],
             "final_slots": [slot.to_dict() for slot in self.final_slots],
         }

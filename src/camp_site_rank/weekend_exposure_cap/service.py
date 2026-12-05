@@ -17,8 +17,10 @@ class WeekendExposureCapService:
     """Enforces weekend hot-site exposure caps and exact Hamilton terrain slot conservation."""
 
     def __init__(self, policy: dict[str, Any] | None = None) -> None:
-        cfg = (policy or {}).get("exposure_quota", {})
-        self._allocator = ExposureQuotaAllocator(cfg)
+        full_policy = policy or {}
+        cfg = full_policy.get("exposure_quota", {})
+        terrain_cfg = full_policy.get("terrain_diversity", {})
+        self._allocator = ExposureQuotaAllocator(cfg, terrain_config=terrain_cfg)
 
     def allocate_weekend_slots(
         self,

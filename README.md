@@ -13,8 +13,8 @@
 3. **`rain_hazard_decay`（M3）**：降雨与阵风预警的指数半衰期时效衰减、暴雨凸性惩罚，以及临期 48 小时内稀缺空闲营位加权曲线，实时承接 WAL 状态版本号。
 4. **`terrain_diversity_opt`（M4）**：多路异构召回通道（精排预订概率、编辑景观分、自驾亲和分、气象余位净分）逐通道标准化后再融合，结合山谷/湖畔/草原/海滨/林地五类地貌的滑动窗多样性打散与连出约束。
 5. **`pitch_vacancy_guard`（M5）**：基于 SQLite WAL 维护营位余量与气象预警版本号，使用 CAS 乐观锁拦截过期并发写入，并对多规则冲突执行安全优先硬裁决（`HARD_CLOSURE > HAZARD_RESTRICT > INVENTORY_EXHAUSTED > SOFT_ADVISORY > PROMO_BOOST`）。
-6. **`weekend_exposure_cap`（M6）**：周末热门营地曝光硬频控与 75%–100% 区间软限流，采用带容量上限重分配的最大余额法（Hamilton Apportionment）精确守恒分配各地貌整页槽位。
-7. **`camp_decision_journal`（M7）**：对终排执行 7 项安全与守恒不变量核验，写入 SQLite WAL 审计台账，支持同目录临时文件 `fsync` + `os.replace` 原子 JSON 导出与 SHA-256 完整性校验。
+6. **`weekend_exposure_cap`（M6）**：周末热门营地曝光硬频控与 75%–100% 区间软限流，采用带容量上限重分配的最大余额法（Hamilton Apportionment）精确守恒分配各地貌整页槽位；爆款触顶被截去后，限流前精排结论作废，M6 从限流后合格池按四位三地貌滑动窗契约回溯前瞻重组终排，保证实发名额与配额逐项一致。
+7. **`camp_decision_journal`（M7）**：对终排执行 8 项安全与守恒不变量核验（含按实发位次独立重算的窗口多样性与位次连续性对账），写入 SQLite WAL 审计台账，支持同目录临时文件 `fsync` + `os.replace` 原子 JSON 导出与 SHA-256 完整性校验。
 
 ## 零第三方依赖说明
 

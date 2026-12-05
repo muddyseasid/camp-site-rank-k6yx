@@ -19,6 +19,7 @@ from camp_site_rank.core.camp_wal_store import (
     utc_now_iso,
 )
 from camp_site_rank.pitch_vacancy_guard.contracts import InventoryEditionSnapshot
+from camp_site_rank.terrain_diversity_opt import measure_window_diversity
 from camp_site_rank.weekend_exposure_cap.contracts import FinalExposurePlan
 
 
@@ -146,6 +147,79 @@ class CampDecisionAuditor:
             )
         )
 
+        # 8. Final-position reconciliation: contiguous ranks, re-measured sliding-window diversity
+        #    over the actual published sequence, and agreement with the plan's reported metrics.
+        expected_ranks = list(range(1, len(exposure_plan.final_slots) + 1))
+        actual_ranks = [slot.final_rank for slot in exposure_plan.final_slots]
+        rank_contiguous = actual_ranks == expected_ranks
+
+        final_terrains = [slot.terrain for slot in exposure_plan.final_slots]
+        window_size = max(1, int(exposure_plan.window_size))
+        obs_max_consec, obs_min_distinct = measure_window_diversity(final_terrains, window_size)
+        total_distinct = len(set(final_terrains))
+        configured_min = int(exposure_plan.min_distinct_per_window)
+        max_consecutive_cap = int(exposure_plan.max_consecutive_same_terrain)
+
+        # Re-evaluate each completed window exactly as M4/M6 feasibility does. Non-terminal windows
+        # use M4's remaining-pool-union-prefix reachability floor; the terminal window has no future
+        # slots left, so it must meet the configured distinct floor bounded only by page-level variety.
+        eff_window = min(window_size, len(final_terrains))
+        page_distinct = len(set(final_terrains))
+        floor_violations: list[str] = []
+        if final_terrains:
+            for start in range(0, len(final_terrains) - eff_window + 1):
+                window = final_terrains[start : start + eff_window]
+                is_terminal = start + eff_window == len(final_terrains)
+                if is_terminal:
+                    required = min(configured_min, page_distinct, eff_window)
+                else:
+                    prefix = final_terrains[start : start + eff_window - 1]
+                    future_slots = final_terrains[start + eff_window :]
+                    reachable = set(prefix) | set(future_slots)
+                    required = min(configured_min, len(reachable), eff_window)
+                if len(set(window)) < required:
+                    floor_violations.append(f"{start + 1}:{window}")
+        consecutive_ok = (
+            not final_terrains
+            or obs_max_consec <= max_consecutive_cap
+            or total_distinct <= 1
+        )
+        recomputed_satisfied = consecutive_ok and not floor_violations
+        metrics_reconciled = (
+            obs_max_consec == exposure_plan.observed_max_consecutive
+            and obs_min_distinct == exposure_plan.observed_min_window_distinct
+            and recomputed_satisfied == exposure_plan.window_diversity_satisfied
+        )
+        reconciliation_failures: list[str] = []
+        if not rank_contiguous:
+            reconciliation_failures.append(f"ranks={actual_ranks}")
+        if not recomputed_satisfied:
+            reconciliation_failures.append(
+                "window_violation:"
+                f"max_consec={obs_max_consec},"
+                f"min_distinct={obs_min_distinct},"
+                f"bad_windows={floor_violations or 'consecutive_cap'}"
+            )
+        if not metrics_reconciled:
+            reconciliation_failures.append(
+                "metric_mismatch:"
+                f"recomputed=({obs_max_consec},{obs_min_distinct},{recomputed_satisfied})"
+                f"/reported=({exposure_plan.observed_max_consecutive},"
+                f"{exposure_plan.observed_min_window_distinct},"
+                f"{exposure_plan.window_diversity_satisfied})"
+            )
+        checks.append(
+            InvariantCheckResult(
+                name="final_position_window_reconciliation",
+                passed=(rank_contiguous and recomputed_satisfied and metrics_reconciled),
+                detail=(
+                    "ok"
+                    if not reconciliation_failures
+                    else "|".join(reconciliation_failures)
+                ),
+            )
+        )
+
         return checks
 
     def record_decision(
@@ -174,6 +248,15 @@ class CampDecisionAuditor:
             "blocked_site_ids": list(exposure_plan.blocked_excluded_ids),
             "abstained_site_ids": list(exposure_plan.abstained_excluded_ids),
             "exposure_capped_site_ids": list(exposure_plan.exposure_capped_ids),
+            "final_window_diversity": {
+                "window_size": exposure_plan.window_size,
+                "min_distinct_per_window": exposure_plan.min_distinct_per_window,
+                "max_consecutive_same_terrain": exposure_plan.max_consecutive_same_terrain,
+                "observed_max_consecutive": exposure_plan.observed_max_consecutive,
+                "observed_min_window_distinct": exposure_plan.observed_min_window_distinct,
+                "window_diversity_satisfied": exposure_plan.window_diversity_satisfied,
+                "post_cap_rerank_applied": exposure_plan.post_cap_rerank_applied,
+            },
             "invariant_checks": [chk.to_dict() for chk in checks],
         }
         digest = compute_canonical_digest(body_for_hash)

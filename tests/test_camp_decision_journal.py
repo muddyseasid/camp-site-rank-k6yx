@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import tempfile
 import unittest
@@ -120,11 +121,13 @@ class TestCampDecisionJournal(unittest.TestCase):
         ]
 
     def test_valid_plan_passes_all_invariants_and_persists_to_wal(self) -> None:
-        """All 7 post-ranking invariants pass on a clean plan and persist to SQLite WAL."""
+        """All 8 post-ranking invariants pass on a clean plan and persist to SQLite WAL."""
         plan, snap = self._run_to_exposure(self._valid_candidates(), target_slots=2)
         entry = self.journal.record_and_verify(plan, snap)
         self.assertTrue(entry.all_invariants_passed)
-        self.assertEqual(len(entry.invariant_checks), 7)
+        self.assertEqual(len(entry.invariant_checks), 8)
+        check_names = {c.name for c in entry.invariant_checks}
+        self.assertIn("final_position_window_reconciliation", check_names)
         self.assertIn("jrn-blk-03", entry.blocked_site_ids)
         self.assertNotIn("jrn-blk-03", entry.published_site_ids)
 
@@ -269,6 +272,71 @@ class TestCampDecisionJournal(unittest.TestCase):
         chk_map = {c.name: c.passed for c in entry.invariant_checks}
         self.assertFalse(chk_map["terrain_quota_conservation"])
         self.assertFalse(chk_map["per_terrain_quota_match"])
+
+    def test_invariant_catches_final_window_diversity_violation(self) -> None:
+        """A tampered final sequence with a 2-terrain 4-slot window fails the reconciliation check."""
+        plan, snap = self._run_to_exposure(self._valid_candidates(), target_slots=2)
+        # Reuse the real slots as templates; build a 3-terrain page whose second 4-slot window is an
+        # alternating valley/woodland pattern covering only 2 distinct terrains (violates 4-slot/3).
+        base = plan.final_slots[0]
+        terrains = ["valley", "grassland", "valley", "woodland", "valley", "woodland"]
+        tampered_slots = tuple(
+            dataclasses.replace(
+                base,
+                final_rank=pos,
+                site_id=f"tamper-win-{pos}",
+                terrain=terr,
+            )
+            for pos, terr in enumerate(terrains, start=1)
+        )
+        tampered_quotas = tuple(
+            TerrainQuotaAllocation(
+                terrain=terr,
+                target_share=1.0 / 3.0,
+                available_candidates=count,
+                exact_fractional_quota=float(count),
+                allocated_slots=count,
+                remainder=0.0,
+            )
+            for terr, count in (("valley", 3), ("woodland", 2), ("grassland", 1))
+        )
+        bad_plan = dataclasses.replace(
+            plan,
+            requested_slots=6,
+            effective_target_slots=6,
+            final_slots=tampered_slots,
+            terrain_quotas=tampered_quotas,
+            observed_min_window_distinct=2,
+            window_diversity_satisfied=False,
+        )
+        entry = self.journal.record_and_verify(bad_plan, snap)
+        self.assertFalse(entry.all_invariants_passed)
+        chk_map = {c.name: c for c in entry.invariant_checks}
+        self.assertFalse(chk_map["final_position_window_reconciliation"].passed)
+        self.assertIn("window_violation", chk_map["final_position_window_reconciliation"].detail)
+
+    def test_invariant_catches_rank_gap_and_metric_misreport(self) -> None:
+        """Non-contiguous final ranks and a falsely-reported diversity metric are both caught."""
+        plan, snap = self._run_to_exposure(self._valid_candidates(), target_slots=2)
+        slot_a, slot_b = list(plan.final_slots)
+        tampered_slots = (
+            dataclasses.replace(slot_a, final_rank=1),
+            dataclasses.replace(slot_b, final_rank=3),
+        )
+        bad_plan = dataclasses.replace(
+            plan,
+            final_slots=tampered_slots,
+            # Lie about the observed metrics; independent re-measurement must expose the drift.
+            observed_max_consecutive=99,
+            observed_min_window_distinct=99,
+            window_diversity_satisfied=False,
+        )
+        entry = self.journal.record_and_verify(bad_plan, snap)
+        self.assertFalse(entry.all_invariants_passed)
+        chk = next(c for c in entry.invariant_checks if c.name == "final_position_window_reconciliation")
+        self.assertFalse(chk.passed)
+        self.assertIn("ranks=", chk.detail)
+        self.assertIn("metric_mismatch", chk.detail)
 
     def test_recent_journals_ordered_latest_first(self) -> None:
         """Multiple persisted decisions are returned with the newest entry first."""

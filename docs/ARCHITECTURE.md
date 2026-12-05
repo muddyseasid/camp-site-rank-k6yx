@@ -11,8 +11,8 @@
 | `rain_hazard_decay` | 降雨/阵风预警指数半衰期时效衰减、暴雨凸性惩罚与临期空闲营位稀缺加权曲线 | `src/camp_site_rank/rain_hazard_decay/contracts.py` `src/camp_site_rank/rain_hazard_decay/weather_decay.py` `src/camp_site_rank/rain_hazard_decay/service.py` | `tests/test_rain_hazard_decay.py` |
 | `terrain_diversity_opt` | 多路异构召回通道逐路标准化校准融合与五类地貌滑动窗多样性打散重排 | `src/camp_site_rank/terrain_diversity_opt/contracts.py` `src/camp_site_rank/terrain_diversity_opt/diversity_solver.py` `src/camp_site_rank/terrain_diversity_opt/service.py` | `tests/test_terrain_diversity_opt.py` |
 | `pitch_vacancy_guard` | SQLite WAL 营位余量与气象预警版本 CAS 乐观锁维护及多规则优先级冲突硬裁决 | `src/camp_site_rank/pitch_vacancy_guard/contracts.py` `src/camp_site_rank/pitch_vacancy_guard/vacancy_arbiter.py` `src/camp_site_rank/pitch_vacancy_guard/service.py` | `tests/test_pitch_vacancy_guard.py` |
-| `weekend_exposure_cap` | 周末热门营地曝光硬频控/软限流与带容量重分配的最大余额法地貌配额精确守恒 | `src/camp_site_rank/weekend_exposure_cap/contracts.py` `src/camp_site_rank/weekend_exposure_cap/quota_allocator.py` `src/camp_site_rank/weekend_exposure_cap/service.py` | `tests/test_weekend_exposure_cap.py` |
-| `camp_decision_journal` | 终排与气象拦截 7 项不变量核验、WAL 审计台账落盘与原子 JSON 导出及哈希验真 | `src/camp_site_rank/camp_decision_journal/contracts.py` `src/camp_site_rank/camp_decision_journal/journal_auditor.py` `src/camp_site_rank/camp_decision_journal/service.py` | `tests/test_camp_decision_journal.py` |
+| `weekend_exposure_cap` | 周末热门营地曝光硬频控/软限流、带容量重分配的最大余额法地貌配额精确守恒，以及爆款触顶后按四位三地貌滑动窗契约的终排重组装 | `src/camp_site_rank/weekend_exposure_cap/contracts.py` `src/camp_site_rank/weekend_exposure_cap/quota_allocator.py` `src/camp_site_rank/weekend_exposure_cap/service.py` | `tests/test_weekend_exposure_cap.py` |
+| `camp_decision_journal` | 终排与气象拦截 8 项不变量核验（含实发位次窗口多样性与配额逐项对账）、WAL 审计台账落盘与原子 JSON 导出及哈希验真 | `src/camp_site_rank/camp_decision_journal/contracts.py` `src/camp_site_rank/camp_decision_journal/journal_auditor.py` `src/camp_site_rank/camp_decision_journal/service.py` | `tests/test_camp_decision_journal.py` |
 
 ## 关键工程约束与不变量
 

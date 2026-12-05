@@ -145,6 +145,15 @@ class CampsiteRankingRuntime:
                 "channel_stats": [s.to_dict() for s in diversity_report.channel_stats],
             },
             "exposure_plan": exposure_plan.to_dict(),
+            "final_window_diversity": {
+                "post_cap_rerank_applied": exposure_plan.post_cap_rerank_applied,
+                "window_size": exposure_plan.window_size,
+                "min_distinct_per_window": exposure_plan.min_distinct_per_window,
+                "max_consecutive_same_terrain": exposure_plan.max_consecutive_same_terrain,
+                "observed_max_consecutive": exposure_plan.observed_max_consecutive,
+                "observed_min_window_distinct": exposure_plan.observed_min_window_distinct,
+                "window_diversity_satisfied": exposure_plan.window_diversity_satisfied,
+            },
             "decision_journal": audit_entry.to_dict(),
         }
 

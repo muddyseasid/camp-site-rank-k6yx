@@ -274,6 +274,39 @@ class TestEndToEndCampsiteRank(unittest.TestCase):
         self.assertTrue(result["exposure_plan"]["quota_sum_conserved"])
         self.assertTrue(result["decision_journal"]["all_invariants_passed"])
 
+    def test_post_cap_final_page_re_satisfies_window_diversity_from_rank_entry(self) -> None:
+        """The existing /api/v1/rank entry delivers a post-cap final page meeting 4-slot/3-terrain."""
+        runtime = CampsiteRankingRuntime(db_path=self.db_path)
+        sample = json.loads(default_sample_path("weekend_campsites_normal.json").read_text(encoding="utf-8"))
+        result = runtime.run_ranking_pipeline(sample)
+
+        plan = result["exposure_plan"]
+        # The viral lakeside campsite is hard-capped, so pre-cap fine-rank conclusions are invalidated
+        self.assertIn("camp-lk-12", plan["exposure_capped_ids"])
+        self.assertTrue(plan["post_cap_rerank_applied"])
+
+        final_window = result["final_window_diversity"]
+        self.assertTrue(final_window["window_diversity_satisfied"])
+        self.assertEqual(final_window["window_size"], 4)
+        self.assertEqual(final_window["min_distinct_per_window"], 3)
+        self.assertLessEqual(final_window["observed_max_consecutive"], 1)
+
+        terrains = [slot["terrain"] for slot in plan["final_slots"]]
+        for start in range(0, len(terrains) - 3):
+            self.assertGreaterEqual(len(set(terrains[start : start + 4])), 3)
+
+        # Published terrain counts reconcile position-by-position with the Hamilton quotas
+        actual: dict[str, int] = {}
+        for terr in terrains:
+            actual[terr] = actual.get(terr, 0) + 1
+        for quota in plan["terrain_quotas"]:
+            self.assertEqual(actual.get(quota["terrain"], 0), quota["allocated_slots"])
+
+        # The auditor independently re-measures the same final positions and passes all 8 invariants
+        check_map = {c["name"]: c["passed"] for c in result["decision_journal"]["invariant_checks"]}
+        self.assertTrue(check_map["final_position_window_reconciliation"])
+        self.assertTrue(result["decision_journal"]["all_invariants_passed"])
+
     def test_anti_naive_counterexample_scale_and_diversity_and_quota(self) -> None:
         """Anti-naive integration proof: calibrated fusion + diversity + Hamilton quota outperform naive sums."""
         runtime = CampsiteRankingRuntime(db_path=self.db_path)

@@ -9,8 +9,8 @@ core.camp_wal_store (SQLite WAL + 原子 JSON 导出)
   ├── M2 trip_score_calibrator   (依赖 M1.contracts：稳定 Softmax、温度校准、拒识)
   ├── M3 rain_hazard_decay       (依赖 M1.contracts, M5.contracts：降雨阵风半衰期衰减 + 临期余位加权)
   ├── M4 terrain_diversity_opt   (依赖 M1/M2/M3/M5.contracts：多路异构分校准 + 地貌滑动窗打散)
-  ├── M6 weekend_exposure_cap    (依赖 M4/M5.contracts：热门频控 + 最大余额法地貌配额守恒)
-  └── M7 camp_decision_journal   (依赖 M6/M5.contracts, core：7 项不变量核验 + WAL 落盘 + 原子导出)
+  ├── M6 weekend_exposure_cap    (依赖 M4/M5.contracts：热门频控 + 最大余额法地貌配额守恒 + 限流后滑动窗终排重组装)
+  └── M7 camp_decision_journal   (依赖 M6/M5.contracts, core：8 项不变量核验（含终排实发位次窗口对账）+ WAL 落盘 + 原子导出)
 ```
 
 跨模块导入严格限制在 `__init__.py`、`contracts.py` 与 `service.py`，禁止跨子包直接导入内部算法实现文件。
@@ -62,6 +62,12 @@ $$B = B_{\max} \cdot \exp\left(-\frac{\Delta h}{0.55 \cdot 48}\right) \cdot S(v)
 ### 3.6 最大余额法地貌配额守恒（M6）
 
 对有效可用地貌集合执行容量上限水填（Water-filling）与最大余额法（Hamilton Apportionment）：任何地貌当理论配额达到可用候选上限时先锁定上限并将剩余槽位重分配给其余地貌，其余地貌先取下整，再按小数余额降序、目标占比降序、地貌名字典序依次补齐余数槽位，确保 $\sum_g q_g = \min(N_{\text{req}}, \sum_g A_g)$ 严格成立。
+
+曝光硬限流截去爆款营地后，限流前的 M4 精排位次结论立即失效。M6 在配额固定后从限流后合格池整体重组终排：以带记忆化的回溯前瞻（按地貌计数 + 滑动窗尾前缀去重，共享节点预算）证明每一步选择都存在满足全部窗口约束的完整延续，优先取限流后曝光分最高的候选；预算耗尽或残余多重集在数学上不可行时，确定性退化为最多剩余地貌交错（仍保证尽量不相邻重复）。终排必须重新满足与 M4 相同的滑动窗契约（窗长 4、窗内至少 3 类地貌、连出上限 1），且任何地貌实发名额严格等于其 Hamilton 配额。重组仅重排，不新增或剔除候选。
+
+### 3.7 终排实发位次对账（M7 新增第 8 项不变量）
+
+审计器不采信 M6 自报指标，而是按 `final_slots` 的实发位次独立重算：(1) `final_rank` 必须从 1 连续无断层；(2) 对每个闭合滑动窗按 M4/M6 同口径重算连出与最少地貌数——非终窗以"窗前缀 ∪ 窗后未来位次"为可达集合确定下限，终窗无未来位次可修复，直接按配置下限（受整页地貌数约束）判定；(3) 重算的 `observed_max_consecutive`、`observed_min_window_distinct` 与 `window_diversity_satisfied` 必须与计划上报值逐项一致。任一不满足则 `final_position_window_reconciliation` 失败并在审计台账中记录违例窗口。
 
 ## 4. SQLite WAL 表结构
 
