@@ -1,0 +1,17 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "camp-site-rank"
+version = "1.0.0"
+description = "Weekend campsite search fine-ranking, weather hazard decay, terrain diversity reranking, and quota conservation engine."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+camp-site-rank = "camp_site_rank.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

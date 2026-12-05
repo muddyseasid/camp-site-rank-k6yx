@@ -1,0 +1,2 @@
+# Pure Python 3.11 standard library runtime.
+# Zero third-party packages required; install nothing via pip or uv.

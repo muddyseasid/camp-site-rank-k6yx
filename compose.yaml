@@ -1,0 +1,14 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "18312:8000"
+    environment:
+      CAMP_RANK_HOST: "0.0.0.0"
+      CAMP_RANK_PORT: "8000"
+      CAMP_RANK_DB_PATH: "/tmp/camp_site_rank_state.db"
+      CAMP_RANK_POLICY_PATH: "/app/configs/campsite_rank_policy.json"
+      CAMP_RANK_EXPORT_DIR: "/tmp/camp_site_rank_exports"
+    restart: unless-stopped

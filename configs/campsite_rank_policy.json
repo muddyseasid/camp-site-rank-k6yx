@@ -1,0 +1,88 @@
+{
+  "policy_version": "2026.04-weekend-v1",
+  "feature_packing": {
+    "altitude_norm_min_m": 0.0,
+    "altitude_norm_max_m": 3800.0,
+    "max_tag_vocab": [
+      "power_hookup",
+      "potable_water",
+      "hot_shower",
+      "rv_pad",
+      "stargazing",
+      "pet_friendly",
+      "fire_pit",
+      "cell_signal",
+      "shaded_canopy",
+      "lake_kayak"
+    ],
+    "forecast_horizon_hours": 24,
+    "default_altitude_m": 450.0
+  },
+  "calibration": {
+    "temperature": 1.65,
+    "abstain_prob_threshold": 0.28,
+    "max_normalized_entropy": 0.92,
+    "feature_weights": {
+      "altitude_comfort": 0.55,
+      "water_power_score": 0.95,
+      "amenity_density": 0.72,
+      "vacancy_ratio": 0.88,
+      "historic_booking_rate": 1.15,
+      "forecast_dryness": 0.85,
+      "review_trust": 0.68
+    },
+    "bias": -0.35
+  },
+  "weather_decay": {
+    "rain_half_life_hours": 14.0,
+    "wind_half_life_hours": 10.0,
+    "severe_rain_mm_per_hr": 18.0,
+    "severe_wind_mps": 15.5,
+    "near_term_horizon_hours": 48.0,
+    "near_term_urgency_boost_cap": 0.36,
+    "low_vacancy_scarcity_floor": 1,
+    "low_vacancy_scarcity_ceil": 6
+  },
+  "terrain_diversity": {
+    "supported_terrains": [
+      "valley",
+      "lakeside",
+      "grassland",
+      "coastal",
+      "woodland"
+    ],
+    "window_size": 4,
+    "min_distinct_per_window": 3,
+    "max_consecutive_same_terrain": 1,
+    "mmr_novelty_weight": 0.24,
+    "channel_weights": {
+      "booking_calibrated": 0.42,
+      "editorial_scenic": 0.24,
+      "nearby_drive_affinity": 0.18,
+      "weather_vacancy_net": 0.16
+    }
+  },
+  "exposure_quota": {
+    "default_page_slots": 10,
+    "weekend_site_impression_cap": 1200,
+    "soft_throttle_ratio": 0.75,
+    "terrain_target_shares": {
+      "valley": 0.24,
+      "lakeside": 0.24,
+      "grassland": 0.18,
+      "coastal": 0.14,
+      "woodland": 0.20
+    }
+  },
+  "hazard_rules": {
+    "priority_order": [
+      "HARD_CLOSURE",
+      "HAZARD_RESTRICT",
+      "INVENTORY_EXHAUSTED",
+      "SOFT_ADVISORY",
+      "PROMO_BOOST"
+    ],
+    "red_alert_rain_mm": 30.0,
+    "red_alert_wind_mps": 20.0
+  }
+}
